@@ -13,8 +13,9 @@ DATASET = "yixuantt/MultiHopRAG"
 REVISION = "71ac0d0bd1f951d2d6b70311f7d2ae404e1ffa82"
 DATA_DIR = Path("data")
 CHUNK_WORDS = 200
-# Questions per type. The splits never overlap: prompts are tuned on dev, numbers come from test.
-SPLITS = {"dev": (0, 10), "test": (10, 60)}
+# Questions per type; the splits never overlap. Prompts are tuned on dev, retrievers are compared
+# on search (no LLM, so it can be larger), final numbers come from test.
+SPLITS = {"dev": (0, 10), "test": (10, 60), "search": (60, 160)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,14 +45,19 @@ class Question:
     evidence: tuple[tuple[str, str], ...]  # (article title, fact)
 
 
-def _load(name: str) -> list[dict]:
-    path = DATA_DIR / name
+def download(url: str, path: Path) -> Path:
+    """Fetch once; a broken download never leaves a half-written file under the final name."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        url = f"https://huggingface.co/datasets/{DATASET}/resolve/{REVISION}/{name}"
         tmp = path.with_suffix(".tmp")
         urllib.request.urlretrieve(url, tmp)
         tmp.rename(path)
+    return path
+
+
+def _load(name: str) -> list[dict]:
+    url = f"https://huggingface.co/datasets/{DATASET}/resolve/{REVISION}/{name}"
+    path = download(url, DATA_DIR / name)
     return json.loads(path.read_text(encoding="utf-8"))
 
 

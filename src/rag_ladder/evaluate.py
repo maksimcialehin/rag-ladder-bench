@@ -15,17 +15,28 @@ from typing import Any
 from rag_ladder.data import (
     DATASET,
     REVISION,
+    SPLITS,
     Question,
     chunk_article,
     load_articles,
     load_questions,
     select,
 )
+from rag_ladder.embedder import Embedder
 from rag_ladder.llm import LLM
-from rag_ladder.retrievers import BM25
+from rag_ladder.retrievers import BM25, Dense, Hybrid, Retriever
 from rag_ladder.systems import RAG, Agent, ClosedBook, Result
 
-SYSTEMS = ("closed_book", "bm25", "agent")
+SYSTEMS = (
+    "closed_book",
+    "bm25",
+    "bm25_k20",
+    "dense",
+    "hybrid",
+    "agent",
+    "agent_persistent",
+    "agent_hybrid",
+)
 Row = dict[str, Any]
 # Short names that mean the gold answer. Extend only from dev errors, never from test.
 ALIASES = {"fed": "federal reserve"}
@@ -135,8 +146,9 @@ def report(rows: list[Row]) -> str:
             f"{st.mean(r['calls'] for r in g):.1f}",
         ]
         lines.append(f"| {s} | {' | '.join(cells)} |")
-    if {"bm25", "agent"} <= set(systems):
-        lines += ["", paired(rows, "agent", "bm25")]
+    if "bm25" in systems:
+        others = [s for s in systems if s not in ("closed_book", "bm25")]
+        lines += ["", *(f"- {paired(rows, s, 'bm25')}" for s in others)]
     return "\n".join(lines)
 
 
@@ -153,37 +165,50 @@ def paired(rows: list[Row], a: str, b: str) -> str:
     )
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(prog="ladder", description=__doc__)
-    p.add_argument("--split", choices=("dev", "test"), default="dev")
-    p.add_argument("--systems", nargs="+", choices=SYSTEMS, default=list(SYSTEMS))
-    p.add_argument("--out", type=Path, required=True, help="run directory; reuse it to resume")
-    p.add_argument("--workers", type=int, default=1, help="parallel questions (server slots)")
-    p.add_argument("--retrieval-only", action="store_true", help="BM25 recall at k, no LLM")
-    args = p.parse_args()
-
-    questions = select(load_questions(), args.split)
-    articles = load_articles()
-    chunks = [c for a in articles for c in chunk_article(a)]
-    bm25 = BM25(chunks)
-    if args.retrieval_only:
-        print(f"{len(articles)} articles, {len(chunks)} chunks\n")
-        print("| k | article recall | fact recall |\n|---|---|---|")
-        ranked = {q.id: bm25.search(q.text, 20) for q in questions}
+def retrieval_report(questions: list[Question], retrievers: dict[str, Retriever]) -> str:
+    lines = ["| retriever | k | article recall | fact recall |", "|---|---|---|---|"]
+    for name, retriever in retrievers.items():
+        ranked = {q.id: retriever.search(q.text, 20) for q in questions}
         for k in (4, 8, 20):
             m = [
                 evidence_recall(q, [(c.article.title, c.text) for c in ranked[q.id][:k]])
                 for q in questions
             ]
             cells = [_mean([x[key] for x in m]) for key in ("article_recall", "fact_recall")]
-            print(f"| {k} | {' | '.join(cells)} |")
+            lines.append(f"| {name} | {k} | {' | '.join(cells)} |")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="ladder", description=__doc__)
+    p.add_argument("--split", choices=tuple(SPLITS), default="dev")
+    p.add_argument("--systems", nargs="+", choices=SYSTEMS, default=list(SYSTEMS))
+    p.add_argument("--out", type=Path, required=True, help="run directory; reuse it to resume")
+    p.add_argument("--workers", type=int, default=1, help="parallel questions (server slots)")
+    p.add_argument("--retrieval-only", action="store_true", help="recall at k, no LLM")
+    args = p.parse_args()
+
+    questions = select(load_questions(), args.split)
+    articles = load_articles()
+    chunks = [c for a in articles for c in chunk_article(a)]
+    bm25 = BM25(chunks)
+    dense = Dense(chunks, Embedder())
+    hybrid = Hybrid(bm25, dense)
+    if args.retrieval_only:
+        print(f"{len(articles)} articles, {len(chunks)} chunks\n")
+        print(retrieval_report(questions, {"bm25": bm25, "dense": dense, "hybrid": hybrid}))
         return
 
     llm = LLM()
     available = {
         "closed_book": lambda: ClosedBook(llm),
         "bm25": lambda: RAG(llm, bm25),
+        "bm25_k20": lambda: RAG(llm, bm25, k=20),  # about the token budget of the agent
+        "dense": lambda: RAG(llm, dense),
+        "hybrid": lambda: RAG(llm, hybrid),
         "agent": lambda: Agent(llm, bm25, articles),
+        "agent_persistent": lambda: Agent(llm, bm25, articles, persistent=True),
+        "agent_hybrid": lambda: Agent(llm, hybrid, articles, persistent=True),
     }
     systems = {name: available[name]() for name in args.systems}
     args.out.mkdir(parents=True, exist_ok=True)

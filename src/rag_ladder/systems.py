@@ -31,8 +31,23 @@ Questions usually combine facts from two to four articles: search for each fact 
 short specific queries, and check every article the question mentions before you answer.
 {FORMAT}"""
 
+PERSISTENT_PROMPT = f"""\
+Answer the question using only a collection of news articles, which you access with the tools.
+Questions usually combine facts from two to four articles. Work like this:
+1. Make a separate search for every source, event or claim the question names; put the source name
+   and the topic into the query.
+2. If the right article is found but the excerpt lacks the detail, open it with read_article.
+3. Say that information is missing only after at least three different searches failed.
+{FORMAT}"""
+
 FORCE_ANSWER = "No more tool calls are possible. Give the final answer now, in the required format."
 NUDGE = "Either call a tool or finish with the line `Answer: ...`."
+
+KEEP_SEARCHING = (
+    "You have made only a few searches. Search again with different words for each source or claim "
+    "in the question that you have not found yet, then give the final answer."
+)
+MIN_STEPS_TO_REFUSE = 3
 
 READ_WORDS = 1500
 
@@ -119,7 +134,10 @@ TOOLS = [
 
 
 class Agent:
-    """The model decides what to search and read, and when to stop."""
+    """The model decides what to search and read, and when to stop.
+
+    `persistent`: asks for one search per claim, and an early refusal is sent back once.
+    """
 
     def __init__(
         self,
@@ -129,18 +147,24 @@ class Agent:
         k: int = 5,
         max_steps: int = 8,
         max_context: int = 20_000,
+        persistent: bool = False,
     ) -> None:
         self.llm, self.retriever, self.k = llm, retriever, k
         self.articles = {a.title.lower(): a for a in articles}
         self.max_steps, self.max_context = max_steps, max_context
+        self.persistent = persistent
 
     def answer(self, question: str) -> Result:
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": AGENT_PROMPT},
+            {
+                "role": "system",
+                "content": PERSISTENT_PROMPT if self.persistent else AGENT_PROMPT,
+            },
             {"role": "user", "content": question},
         ]
         out = Result("", Usage())
         nudged = False
+        pushed = not self.persistent
         while True:
             force = out.stop != "answered"
             r = self.llm.chat(messages, tools=None if force else TOOLS)
@@ -153,6 +177,12 @@ class Agent:
                     messages.append({"role": "user", "content": NUDGE})
                     continue
                 out.answer = parse_answer(r.content)
+                refused = out.answer.lower().startswith("insufficient")
+                if refused and not force and not pushed and out.steps < MIN_STEPS_TO_REFUSE:
+                    pushed = True
+                    messages.append({"role": "assistant", "content": r.content})
+                    messages.append({"role": "user", "content": KEEP_SEARCHING})
+                    continue
                 return out
 
             out.steps += 1

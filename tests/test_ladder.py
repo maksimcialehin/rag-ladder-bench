@@ -1,12 +1,13 @@
 import json
 
+import numpy as np
 import pytest
 
 from rag_ladder import evaluate
 from rag_ladder.data import Article, Question, chunk_article, select
 from rag_ladder.evaluate import evidence_recall, is_correct, paired, report, run
 from rag_ladder.llm import Reply, Usage
-from rag_ladder.retrievers import BM25
+from rag_ladder.retrievers import BM25, Dense, Hybrid
 from rag_ladder.systems import RAG, Agent, parse_answer
 
 ARTICLES = [
@@ -79,6 +80,39 @@ def test_bm25_matches_source_and_text():
     index = BM25(CHUNKS)
     assert index.search("TechCrunch trial", 1)[0].article.title == "Gamma trial"
     assert index.search("zzz", 3) == []
+
+
+class FakeEmbedder:
+    """One dimension per topic word."""
+
+    def embed_query(self, text):
+        return np.array([w in text.lower() for w in ("alpha", "gamma", "rain")], dtype=float)
+
+    def embed_cached(self, texts):
+        return np.array([self.embed_query(t) for t in texts])
+
+
+def test_dense_and_hybrid():
+    dense = Dense(CHUNKS, FakeEmbedder())
+    assert dense.search("rain?", 1)[0].article.title == "Weather"
+    # BM25 finds only the trial, dense only the weather: fusion keeps both on top.
+    hybrid = Hybrid(BM25(CHUNKS), dense)
+    top = {c.article.title for c in hybrid.search("trial rain", 2)}
+    assert top == {"Gamma trial", "Weather"}
+    found = hybrid.search("trial rain", 10)
+    assert len(found) == len(set(found)) == len(CHUNKS)
+
+
+def test_persistent_agent_sends_an_early_refusal_back_once():
+    refusal = "Answer: Insufficient information."
+    search = [("search", {"query": "Gamma"})]
+    llm = FakeLLM(search, refusal, search, "Answer: Ann Lee")
+    r = Agent(llm, BM25(CHUNKS), ARTICLES, persistent=True).answer("Who?")
+    assert (r.answer, r.steps) == ("Ann Lee", 2)
+    llm = FakeLLM(refusal, refusal)
+    assert Agent(llm, BM25(CHUNKS), ARTICLES, persistent=True).answer("?").usage.calls == 2
+    llm = FakeLLM(refusal)
+    assert Agent(llm, BM25(CHUNKS), ARTICLES).answer("?").usage.calls == 1
 
 
 def test_evidence_recall():
