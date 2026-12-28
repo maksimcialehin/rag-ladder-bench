@@ -5,6 +5,7 @@ import pytest
 
 from rag_ladder import evaluate
 from rag_ladder.data import Article, Question, chunk_article, select
+from rag_ladder.demo import describe
 from rag_ladder.evaluate import evidence_recall, is_correct, paired, report, run
 from rag_ladder.llm import Reply, Usage
 from rag_ladder.retrievers import BM25, Dense, Hybrid
@@ -181,3 +182,17 @@ def test_report_counts_refusals_only_when_an_answer_exists():
         {**row, "qid": "3", "type": "temporal", "answer": "No", "gold": "Yes"},
     ]
     assert "| 1/2 |" in report(rows)
+
+
+def test_demo_describes_an_agent_answer():
+    llm = FakeLLM([("search", {"query": "Gamma"})], "The founder does.\nAnswer: Ann Lee")
+    q = question(evidence=(("Gamma trial", "Ann Lee faces a trial"), ("Weather", "Snow")))
+    r = describe(Agent(llm, BM25(CHUNKS), ARTICLES, k=1).answer(q.text), q)
+    assert (r["answer"], r["correct"], r["facts"]) == ("Ann Lee", True, [1, 2])
+    assert (r["reasoning"], r["searches"], r["tokens"]) == ("The founder does.", ["Gamma"], 220)
+    assert r["articles"] == [{"title": "Gamma trial", "excerpts": 1, "facts": 1}]
+
+
+def test_demo_does_not_judge_unknown_questions():
+    r = describe(RAG(FakeLLM("Answer: Ann Lee"), BM25(CHUNKS)).answer("Who?"), None)
+    assert r["correct"] is None and r["facts"] is None

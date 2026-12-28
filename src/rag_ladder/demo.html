@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rag-ladder demo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#fff, #17181a); --ink: light-dark(#191919, #ececec);
+    --muted: light-dark(#666, #a0a0a0); --line: light-dark(#dedede, #3a3c40);
+    --blue: light-dark(#1f6cc4, #6fb0ff); --good: light-dark(#1a7f45, #5cc98a);
+    --bad: light-dark(#b93a2b, #ff8d7d);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1180px; padding: 28px 24px 48px; background: var(--bg);
+    color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 16px; margin: 0; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  form { display: grid; gap: 10px; margin: 20px 0 8px; }
+  select, textarea, button { font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; }
+  textarea { resize: vertical; min-height: 86px; }
+  button { width: auto; justify-self: start; padding: 8px 22px; background: var(--blue);
+    border-color: var(--blue); color: var(--bg); font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #gold { min-height: 1.5em; }
+  #systems { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px;
+    margin-top: 20px; }
+  @media (max-width: 760px) { #systems { grid-template-columns: 1fr; } }
+  section { border-top: 2px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
+  .answer { font-size: 20px; font-weight: 600; line-height: 1.3; margin: 14px 0 2px; }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; margin: 12px 0; }
+  dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 16px 0 4px; }
+  ul, ol { margin: 0; padding-left: 18px; font-size: 13.5px; }
+  li { margin: 3px 0; }
+  li.gold::marker { color: var(--good); } li.gold { font-weight: 600; }
+</style>
+<h1>One question, three systems</h1>
+<p class="muted">The same model and the same keyword search over 609 news articles. The systems run
+  one after another, so their times are comparable.</p>
+<form>
+  <select id="examples" aria-label="Example question">
+    <option value="">Choose one of the 40 dev questions, or write your own</option>
+  </select>
+  <textarea id="question" aria-label="Question" required></textarea>
+  <button>Ask</button>
+</form>
+<p id="gold" class="muted"></p>
+<div id="systems" aria-live="polite"></div>
+<script>
+const SYSTEMS = [
+  ["bm25", "bm25", "one search, 8 excerpts"],
+  ["bm25_k20", "bm25_k20", "one search, 20 excerpts"],
+  ["agent", "agent", "searches by itself, up to 8 steps"],
+];
+const $ = id => document.getElementById(id);
+const el = (tag, text = "", cls = "") => {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+};
+let examples = [];
+
+function columns() {
+  $("systems").replaceChildren(...SYSTEMS.map(([id, name, note]) => {
+    const s = el("section"), body = el("div");
+    body.id = id;
+    s.append(el("h2", name), el("p", note, "muted"), body);
+    return s;
+  }));
+}
+
+function show(id, r) {
+  const out = [el("p", r.answer || "(empty)", "answer")];
+  if (r.correct !== null)
+    out.push(el("p", r.correct ? "✓ matches the expected answer" : "✗ does not match",
+      r.correct ? "good" : "bad"));
+  const dl = el("dl");
+  const add = (k, v) => dl.append(el("dt", k), el("dd", v));
+  if (r.facts) add("Gold facts found", `${r.facts[0]} of ${r.facts[1]}`);
+  add("Tokens", r.tokens.toLocaleString("en"));
+  add("Time", `${r.seconds} s`);
+  out.push(dl, el("p", r.reasoning));
+  if (r.searches.length) {
+    const ol = el("ol");
+    r.searches.forEach(q => ol.append(el("li", q)));
+    out.push(el("h3", "What the agent searched for"), ol);
+  }
+  const ul = el("ul");
+  r.articles.forEach(a => ul.append(el("li",
+    a.title + (a.excerpts > 1 ? ` (${a.excerpts} excerpts)` : "") + (a.facts ? " ✓ gold fact" : ""),
+    a.facts ? "gold" : "")));
+  out.push(el("h3", `Articles found: ${r.articles.length}`), ul);
+  $(id).replaceChildren(...out);
+}
+
+async function ask(event) {
+  event.preventDefault();
+  const question = $("question").value.trim(), button = document.querySelector("button");
+  if (!question) return;
+  const known = examples.find(e => e.text === question);
+  $("gold").textContent = known ? `Expected answer: ${known.gold}` : "";
+  button.disabled = true;
+  columns();
+  SYSTEMS.forEach(([id]) => $(id).append(el("p", "waiting", "muted")));
+  for (const [id] of SYSTEMS) {
+    $(id).replaceChildren(el("p", "working…", "muted"));
+    try {
+      const response = await fetch("/ask", {method: "POST",
+        body: JSON.stringify({system: id, question})});
+      const r = await response.json();
+      if (!response.ok) throw new Error(r.error);
+      show(id, r);
+    } catch (e) {
+      $(id).replaceChildren(el("p", e.message, "bad"));
+    }
+  }
+  button.disabled = false;
+}
+
+document.querySelector("form").addEventListener("submit", ask);
+$("examples").addEventListener("change", e => {
+  if (e.target.value) $("question").value = examples[e.target.value].text;
+  $("gold").textContent = "";
+});
+fetch("/examples").then(r => r.json()).then(list => {
+  examples = list;
+  for (const type of new Set(list.map(e => e.type))) {
+    const group = el("optgroup");
+    group.label = type;
+    list.forEach((e, i) => {
+      if (e.type !== type) return;
+      const option = el("option", e.text.length > 130 ? e.text.slice(0, 130) + "…" : e.text);
+      option.value = i;
+      group.append(option);
+    });
+    $("examples").append(group);
+  }
+});
+columns();
+</script>
+</html>

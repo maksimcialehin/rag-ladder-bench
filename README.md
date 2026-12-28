@@ -73,6 +73,17 @@ Less than the facts found. It rewards guessing:
 The conclusions hold for this dataset and two models of one family. The scoring rules still reject
 a few fair answers ("Warriors" for "Golden State Warriors").
 
+## Demo
+
+One question, three answers side by side, with the articles found and the cost. The example list is
+all 40 `dev` questions, not a selection of good ones; any other question works too.
+
+![Three systems answer the same question](docs/demo.jpg)
+
+```bash
+uv run python -m rag_ladder.demo   # needs the model server from "Run"; http://127.0.0.1:8090
+```
+
 ## Data
 
 [MultiHop-RAG](https://huggingface.co/datasets/yixuantt/MultiHopRAG) (ODC-BY), pinned to one
@@ -118,4 +129,5 @@ retrievers.py   search(query, k): BM25, Dense, Hybrid
 systems.py      answer(question): ClosedBook, RAG, Agent
 evaluate.py     scoring without an LLM judge, tables, CLI
 plot.py         the chart above
+demo.py         local page: one question, three systems
 ```
