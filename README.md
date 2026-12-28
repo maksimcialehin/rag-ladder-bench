@@ -1,7 +1,7 @@
 # rag-ladder
 
 **What pays off more: better search, more context or an agent?** Systems of growing complexity
-answer the same questions; the result is accuracy against cost in tokens.
+answer the same questions; the result is facts found, accuracy and cost in tokens.
 
 | System | What it adds |
 |---|---|
@@ -11,8 +11,67 @@ answer the same questions; the result is accuracy against cost in tokens.
 | `dense` | embeddings (bge-small-en-v1.5) instead of keywords |
 | `hybrid` | both, reciprocal rank fusion |
 | `agent` | the model searches and reads articles itself, up to 8 steps |
-| `agent_persistent` | one search per claim; an early refusal is sent back once |
-| `agent_hybrid` | the same with hybrid search |
+
+## Results
+
+Gemma 4 E4B and 26B-A4B (both Q4_0, llama-server) on the same 200 `test` questions, with prompts
+and scoring rules frozen after `dev`.
+
+![Facts found, accuracy, refusals and tokens per system and model](results/test.png)
+
+*Refused* counts "Insufficient information" on the 150 questions that do have an answer.
+
+**Gemma 4 E4B** ([full table](results/test-e4b/summary.md))
+
+| system | accuracy | refused | fact recall | tokens |
+|---|---|---|---|---|
+| closed_book | 57% | 68/150 | - | 196 |
+| bm25 | 71% | 34/150 | 0.55 | 2,353 |
+| bm25_k20 | 77% | 18/150 | 0.69 | 5,518 |
+| dense | 61% | 50/150 | 0.43 | 2,289 |
+| hybrid | 68% | 38/150 | 0.53 | 2,336 |
+| agent | 72% | 24/150 | 0.52 | 4,101 |
+
+**Gemma 4 26B-A4B** ([full table](results/test-26b/summary.md)); what `dense` and `hybrid` find does
+not depend on the model, so they were not repeated
+
+| system | accuracy | refused | fact recall | tokens |
+|---|---|---|---|---|
+| closed_book | 56% | 49/150 | - | 210 |
+| bm25 | 56% | 72/150 | 0.55 | 2,355 |
+| bm25_k20 | 66% | 51/150 | 0.69 | 5,526 |
+| agent | 79% | 16/150 | 0.60 | 20,019 |
+
+**The best retrieval and the best accuracy are not the same system.**
+
+- **More context finds the most facts.** 20 BM25 excerpts bring 14 points more gold facts than 8
+  (95% interval +11 to +18), and 10 points more than even the 26B agent (+5 to +14).
+- **Whether the agent wins depends on the model.** With E4B it ties with `bm25_k20` (-4 points of
+  accuracy, -11 to +2). With 26B it leads by 12 points (+6 to +19) while finding fewer facts.
+- **The difference is mostly refusals.** On the same excerpts 26B refuses 51 answerable questions,
+  E4B 18. The 26B agent refuses 16. Of the 33 questions only the agent got right, `bm25_k20`
+  refused 27.
+- **A bigger model is not automatically better:** with the same excerpts 26B scores 10 points
+  below E4B (-16 to -4), and 15 below with 8 excerpts (-20 to -10).
+- **The agent overpays when there is nothing to find:** 77% of the 26B agent's tokens went to the 50
+  questions without an answer. On the rest it spends 6,189 tokens against 5,502 for `bm25_k20`.
+- **Embeddings lose to keywords** (-12 points of facts, -18 to -7), and fusing both adds nothing:
+  these questions name sources, people and events.
+
+### How far to trust the accuracy
+
+Less than the facts found. It rewards guessing:
+
+- **Refusing is often the honest answer.** In 43 of the 51 refusals of 26B with `bm25_k20`, some of
+  the evidence was indeed missing. The score counts them as errors.
+- **Memory:** without any search 26B gets 45 of 50 inference questions; 32 of the 50 answers are
+  Google or Sam Bankman-Fried. Its agent gets 49 with half of the facts.
+- **Always "Yes"** scores 32/50 on comparison and 26/50 on temporal questions.
+- **Prompts differ slightly:** the agent is told that questions combine several articles, plain RAG
+  is not. How much of the gap this explains was not measured.
+
+The conclusions hold for this dataset and two models of one family. The scoring rules still reject
+a few fair answers ("Warriors" for "Golden State Warriors").
 
 ## Data
 
@@ -21,47 +80,15 @@ revision: 609 news articles, 2556 questions with short answers and evidence. Eac
 has an equal share. `dev` (40 questions) is for tuning prompts, `search` (400) for
 comparing retrievers without an LLM, `test` (200) for final results. They never overlap.
 
-## Results on dev
+## Tuning on dev
 
-Gemma 4 E4B (Q4_0, llama-server), 40 questions. Small on purpose: this is for tuning, the final
-numbers will come from the 200 `test` questions.
+The 40 `dev` questions ([table](results/dev-e4b/summary.md)) led to three decisions:
 
-| system | accuracy | comparison | inference | null | temporal | article recall | fact recall | tokens | calls |
-|---|---|---|---|---|---|---|---|---|---|
-| closed_book | 45% | 1/10 | 6/10 | 9/10 | 2/10 | 0.00 | 0.00 | 198 | 1.0 |
-| bm25 | 70% | 6/10 | 7/10 | 10/10 | 5/10 | 0.81 | 0.60 | 2,320 | 1.0 |
-| bm25_k20 | 72% | 7/10 | 9/10 | 9/10 | 4/10 | 0.88 | 0.74 | 5,424 | 1.0 |
-| dense | 48% | 2/10 | 5/10 | 10/10 | 2/10 | 0.70 | 0.49 | 2,277 | 1.0 |
-| hybrid | 65% | 4/10 | 7/10 | 10/10 | 5/10 | 0.79 | 0.62 | 2,261 | 1.0 |
-| agent | 75% | 6/10 | 8/10 | 10/10 | 6/10 | 0.73 | 0.57 | 4,557 | 2.8 |
-| agent_persistent | 68% | 5/10 | 9/10 | 9/10 | 4/10 | 0.79 | 0.59 | 7,853 | 3.6 |
-| agent_hybrid | 72% | 6/10 | 9/10 | 8/10 | 6/10 | 0.80 | 0.62 | 8,397 | 3.7 |
-
-- bm25_k20 - bm25: +2% (95% interval -8% to +12%); only bm25_k20 right: 3, only bm25 right: 2, n=40
-- dense - bm25: -22% (95% interval -38% to -8%); only dense right: 1, only bm25 right: 10, n=40
-- hybrid - bm25: -5% (95% interval -18% to +8%); only hybrid right: 2, only bm25 right: 4, n=40
-- agent - bm25: +5% (95% interval -5% to +15%); only agent right: 3, only bm25 right: 1, n=40
-- agent_persistent - bm25: -2% (95% interval -18% to +12%); only agent_persistent right: 4, only bm25 right: 5, n=40
-- agent_hybrid - bm25: +2% (95% interval -12% to +18%); only agent_hybrid right: 5, only bm25 right: 4, n=40
-
-Retrieval alone, on 300 other questions with evidence (`--split search`):
-
-| retriever | article recall @8 | fact recall @8 | fact recall @20 |
-|---|---|---|---|
-| bm25 | 0.71 | 0.53 | 0.68 |
-| dense | 0.59 | 0.40 | 0.57 |
-| hybrid | 0.68 | 0.51 | 0.68 |
-
-- **Nothing beats plain BM25 clearly.** Every interval against it includes zero, except for
-  `dense`, which is worse.
-- **Keywords suit this dataset:** questions name sources, people and events. Given the first 12
-  words of a gold fact, BM25 has the right excerpt in its top 3 for 120 of 120, `dense` for 60.
-- **For the price of an agent, 20 excerpts find more:** fact recall 0.74 against 0.57.
-- **Retrieval is only half of the problem.** With every gold fact retrieved, accuracy is 72%:
-  12/13 on inference, 21/27 on comparison, 24/39 on temporal questions (all RAG systems).
-- **A stricter prompt costs more and does not help:** the agent hardly ever opens an article.
-- **Some comparison and temporal labels are debatable:** in 4 of the 6 questions that every system
-  fails, all the evidence was found by `bm25_k20`.
+- `agent_persistent` and `agent_hybrid` were dropped: a stricter prompt cost 1.7-1.8 times the
+  tokens of the agent without better answers.
+- `bm25_k20` was added to compare the agent with plain search on a similar budget.
+- The embedding code was checked: given the first 12 words of a gold fact, BM25 has the right
+  excerpt in its top 3 for 120 of 120 facts, `dense` for 60.
 
 ## Run
 
@@ -70,8 +97,13 @@ uv sync
 uv run ladder --out results/dev-e4b --retrieval-only   # recall at k, no LLM
 llama-server -hf google/gemma-4-E4B-it-qat-q4_0-gguf --port 8082 --n-gpu-layers 99 \
   --jinja --reasoning off --no-mmproj -c 98304 -np 3 --cache-ram 0
-uv run ladder --out results/dev-e4b --workers 3        # resumes; about 14 min on an RTX 4060 Laptop
+uv run ladder --split test --out results/test-e4b --workers 3 \
+  --systems closed_book bm25 bm25_k20 dense hybrid agent   # resumes after an interruption
+uv run python -m rag_ladder.plot results/test.png results/test-e4b results/test-26b
 ```
+
+The 26B model does not fit in 8 GB of VRAM; llama-server keeps part of it in RAM (`-c 32768 -np 1
+--fit on --fit-target 512`, about 14 GB of RAM). `LADDER_MODEL` sets the name saved with the run.
 
 The first run embeds the corpus on the CPU (about 4 minutes), then reads it from `data/`.
 `--cache-ram 0` matters: the default prompt cache takes up to 8 GB of RAM. Any OpenAI-compatible
@@ -85,4 +117,5 @@ embedder.py     bge-small on ONNX Runtime, CPU
 retrievers.py   search(query, k): BM25, Dense, Hybrid
 systems.py      answer(question): ClosedBook, RAG, Agent
 evaluate.py     scoring without an LLM judge, tables, CLI
+plot.py         the chart above
 ```

@@ -16,7 +16,11 @@ dependencies = [
 ladder = "rag_ladder.evaluate:main"
 
 [dependency-groups]
-dev = ["pytest>=8.3", "ruff>=0.7"]
+dev = [
+    "matplotlib>=3.11.2",
+    "pytest>=8.3",
+    "ruff>=0.7",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]

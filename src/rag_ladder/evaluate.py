@@ -47,13 +47,17 @@ def normalize(text: str) -> str:
     return " ".join(w for w in words if w not in ("a", "an", "the"))
 
 
+def is_refusal(answer: str) -> bool:
+    return normalize(answer).startswith("insufficient")
+
+
 def is_correct(answer: str, gold: str) -> bool:
     a, g = normalize(answer), normalize(gold)
     a = ALIASES.get(a, a)
     if g in ("yes", "no"):
         return a.split()[:1] == [g]
-    if g.startswith("insufficient"):
-        return a.startswith("insufficient")
+    if is_refusal(gold):
+        return is_refusal(answer)
     # "Sam Bankman-Fried, FTX founder" is fine, a long list of candidates is not.
     return f" {g} " in f" {a} " and len(a.split()) <= len(g.split()) + 5
 
@@ -129,7 +133,8 @@ def _mean(values: list[float | None]) -> str:
 def report(rows: list[Row]) -> str:
     systems = [s for s in SYSTEMS if any(r["system"] == s for r in rows)]
     types = sorted({r["type"] for r in rows})
-    head = ["system", "accuracy", *types, "article recall", "fact recall", "tokens", "calls"]
+    head = ["system", "accuracy", *types, "refused", "article recall", "fact recall", "tokens"]
+    head += ["calls"]
     lines = [
         f"| {' | '.join(head)} |",
         "|" + "---|" * len(head),
@@ -140,6 +145,9 @@ def report(rows: list[Row]) -> str:
         for t in types:
             c = [r["correct"] for r in g if r["type"] == t]
             cells.append(f"{sum(c)}/{len(c)}")
+        # "Insufficient information" although the question has an answer.
+        refused = [is_refusal(r["answer"]) for r in g if not is_refusal(r["gold"])]
+        cells.append(f"{sum(refused)}/{len(refused)}")
         cells += [_mean([r[m] for r in g]) for m in ("article_recall", "fact_recall")]
         cells += [
             f"{st.mean(r['tokens'] for r in g):,.0f}",

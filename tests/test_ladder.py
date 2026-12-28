@@ -169,3 +169,15 @@ def test_run_resumes_and_reports(tmp_path):
     assert len(rows) == 4 and systems["agent"].n == 2
     assert "| agent | 100% | 2/2 |" in report(rows)
     assert "+100%" in paired(rows, "agent", "bm25")
+
+
+def test_report_counts_refusals_only_when_an_answer_exists():
+    no = "Insufficient information."
+    row = dict(system="bm25", correct=False, article_recall=None, fact_recall=None)
+    row |= dict(tokens=1, calls=1)
+    rows = [
+        {**row, "qid": "1", "type": "null", "answer": no, "gold": no},
+        {**row, "qid": "2", "type": "temporal", "answer": no, "gold": "Yes"},
+        {**row, "qid": "3", "type": "temporal", "answer": "No", "gold": "Yes"},
+    ]
+    assert "| 1/2 |" in report(rows)
